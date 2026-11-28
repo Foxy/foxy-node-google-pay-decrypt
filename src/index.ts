@@ -1,5 +1,7 @@
 import {
   createDecipheriv,
+  createECDH,
+  createPrivateKey,
   createPublicKey,
   createVerify,
   createHmac,
@@ -14,8 +16,6 @@ import type {
   GoogleSignedKey,
   DecryptedData,
 } from "./types";
-
-import ECKey from "ec-key";
 
 /**
  * This package allows you to decrypt a token received from Google Pay. This works in node and not in a browser,
@@ -32,7 +32,7 @@ export default class GooglePaymentToken {
   static SALT = Buffer.from(new Array(32).fill(0));
 
   private __rootSigningKeys: GoogleRootSigningKeys[];
-  private __privateKey: ECKey;
+  private __privateKey: Buffer;
   private __recipientId: string;
 
   constructor(
@@ -54,8 +54,13 @@ export default class GooglePaymentToken {
       throw new Error(message);
     }
 
+    const privateKey = createPrivateKey(privateKeyRaw).export({ format: "jwk" });
+    if (privateKey.crv !== "P-256" || !privateKey.d) {
+      throw new Error("The private key must be a P-256 EC key.");
+    }
+
     this.__rootSigningKeys = validKeys;
-    this.__privateKey = new ECKey(privateKeyRaw, "pem");
+    this.__privateKey = Buffer.from(privateKey.d, "base64url");
     this.__recipientId = recipientId;
   }
 
@@ -72,14 +77,13 @@ export default class GooglePaymentToken {
       payload.signedMessage
     ) as GoogleSignedMessage;
 
-    const publicKey = new ECKey({
-      publicKey: signedMessage.ephemeralPublicKey,
-      curve: GooglePaymentToken.CURVE,
-    });
-
     // Computing sharedSecret using ephemeralPublicKey and the given secret key
     // More info: https://developers.google.com/pay/api/web/guides/resources/payment-data-cryptography#decrypt-token
-    const sharedSecret = this.__privateKey.computeSecret(publicKey);
+    const ecdh = createECDH(GooglePaymentToken.CURVE);
+    ecdh.setPrivateKey(this.__privateKey);
+    const sharedSecret = ecdh.computeSecret(
+      Buffer.from(signedMessage.ephemeralPublicKey, "base64")
+    );
 
     // Generating 512 bit long (64 byte long) sharedKey using ephemeralPublicKey and the shared secret from the previous step
     // More info: https://developers.google.com/pay/api/web/guides/resources/payment-data-cryptography#decrypt-token
