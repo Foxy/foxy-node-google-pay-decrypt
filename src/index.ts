@@ -1,9 +1,12 @@
 import {
   createDecipheriv,
+  createECDH,
+  createPrivateKey,
   createPublicKey,
   createVerify,
   createHmac,
   hkdfSync,
+  verify,
 } from "crypto";
 
 import type {
@@ -13,8 +16,6 @@ import type {
   GoogleSignedKey,
   DecryptedData,
 } from "./types";
-
-import ECKey from "ec-key";
 
 /**
  * This package allows you to decrypt a token received from Google Pay. This works in node and not in a browser,
@@ -31,7 +32,7 @@ export default class GooglePaymentToken {
   static SALT = Buffer.from(new Array(32).fill(0));
 
   private __rootSigningKeys: GoogleRootSigningKeys[];
-  private __privateKey: ECKey;
+  private __privateKey: Buffer;
   private __recipientId: string;
 
   constructor(
@@ -53,8 +54,13 @@ export default class GooglePaymentToken {
       throw new Error(message);
     }
 
+    const privateKey = createPrivateKey(privateKeyRaw).export({ format: "jwk" });
+    if (privateKey.crv !== "P-256" || !privateKey.d) {
+      throw new Error("The private key must be a P-256 EC key.");
+    }
+
     this.__rootSigningKeys = validKeys;
-    this.__privateKey = new ECKey(privateKeyRaw, "pem");
+    this.__privateKey = Buffer.from(privateKey.d, "base64url");
     this.__recipientId = recipientId;
   }
 
@@ -71,14 +77,13 @@ export default class GooglePaymentToken {
       payload.signedMessage
     ) as GoogleSignedMessage;
 
-    const publicKey = new ECKey({
-      publicKey: signedMessage.ephemeralPublicKey,
-      curve: GooglePaymentToken.CURVE,
-    });
-
     // Computing sharedSecret using ephemeralPublicKey and the given secret key
     // More info: https://developers.google.com/pay/api/web/guides/resources/payment-data-cryptography#decrypt-token
-    const sharedSecret = this.__privateKey.computeSecret(publicKey);
+    const ecdh = createECDH(GooglePaymentToken.CURVE);
+    ecdh.setPrivateKey(this.__privateKey);
+    const sharedSecret = ecdh.computeSecret(
+      Buffer.from(signedMessage.ephemeralPublicKey, "base64")
+    );
 
     // Generating 512 bit long (64 byte long) sharedKey using ephemeralPublicKey and the shared secret from the previous step
     // More info: https://developers.google.com/pay/api/web/guides/resources/payment-data-cryptography#decrypt-token
@@ -176,10 +181,12 @@ export default class GooglePaymentToken {
     ]);
   }
 
+  // Valid when any signature verifies against any root key: Google lists
+  // several root keys while it rotates them, and signs with only one.
   private __verifyIntermediateSignature(signatures: string[], key: string) {
     const intermediateSignatureBuffer = this.__generateSignedData(key);
 
-    for (const rootSigningKey of this.__rootSigningKeys) {
+    const isVerified = this.__rootSigningKeys.some((rootSigningKey) => {
       const publicKey = createPublicKey({
         encoding: "base64",
         format: "der",
@@ -187,15 +194,18 @@ export default class GooglePaymentToken {
         key: rootSigningKey.keyValue,
       });
 
-      const verifier = createVerify(GooglePaymentToken.ALGORITHM);
-      verifier.write(intermediateSignatureBuffer);
-      verifier.end();
+      return signatures.some((signature) =>
+        verify(
+          GooglePaymentToken.ALGORITHM,
+          intermediateSignatureBuffer,
+          publicKey,
+          Buffer.from(signature, "base64")
+        )
+      );
+    });
 
-      for (const signature of signatures) {
-        if (!verifier.verify(publicKey, signature, "base64")) {
-          throw Error("Could not verify intermediate signing key signature");
-        }
-      }
+    if (!isVerified) {
+      throw Error("Could not verify intermediate signing key signature");
     }
   }
 
