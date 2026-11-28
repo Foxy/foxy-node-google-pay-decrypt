@@ -4,6 +4,7 @@ import {
   createVerify,
   createHmac,
   hkdfSync,
+  verify,
 } from "crypto";
 
 import type {
@@ -176,10 +177,12 @@ export default class GooglePaymentToken {
     ]);
   }
 
+  // Valid when any signature verifies against any root key: Google lists
+  // several root keys while it rotates them, and signs with only one.
   private __verifyIntermediateSignature(signatures: string[], key: string) {
     const intermediateSignatureBuffer = this.__generateSignedData(key);
 
-    for (const rootSigningKey of this.__rootSigningKeys) {
+    const isVerified = this.__rootSigningKeys.some((rootSigningKey) => {
       const publicKey = createPublicKey({
         encoding: "base64",
         format: "der",
@@ -187,15 +190,18 @@ export default class GooglePaymentToken {
         key: rootSigningKey.keyValue,
       });
 
-      const verifier = createVerify(GooglePaymentToken.ALGORITHM);
-      verifier.write(intermediateSignatureBuffer);
-      verifier.end();
+      return signatures.some((signature) =>
+        verify(
+          GooglePaymentToken.ALGORITHM,
+          intermediateSignatureBuffer,
+          publicKey,
+          Buffer.from(signature, "base64")
+        )
+      );
+    });
 
-      for (const signature of signatures) {
-        if (!verifier.verify(publicKey, signature, "base64")) {
-          throw Error("Could not verify intermediate signing key signature");
-        }
-      }
+    if (!isVerified) {
+      throw Error("Could not verify intermediate signing key signature");
     }
   }
 

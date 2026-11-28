@@ -8,6 +8,7 @@
   "module": "dist/esm/index.js",
   "scripts": {
     "prepack": "rimraf dist && run-p \"build:!(docs)\"",
+    "test": "npm run build:cjs && node --test test/",
     "build:cjs": "tsc --outdir \"dist/cjs\"",
     "build:esm": "tsc --project tsconfig.esm.json --outdir \"dist/esm\" && copyfiles --up 1 \"./build/esm/**/*\" \"./dist\"",
     "build:types": "tsc --declarationdir \"dist/types\" --declaration --emitdeclarationonly && copyfiles --up 1 \"./src/**/*.d.ts\" \"./dist/types\""
